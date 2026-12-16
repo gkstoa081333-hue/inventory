@@ -11,8 +11,10 @@
 <!-- ✅ Firebase SDK -->
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-  import { getDatabase, ref, onValue, set, push, remove, update }
+  import { getDatabase, ref, onValue, set, push, remove, update, get }
     from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+  import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
   // ============================================================
   // 🔥 여기에 Firebase 설정값을 붙여넣으세요
@@ -40,8 +42,54 @@
   window._remove = remove;
   window._update = update;
   window._onValue = onValue;
-  window._firebaseReady = true;
-  window.dispatchEvent(new Event('firebaseReady'));
+  window._get = get;
+
+  // ── 로그인 (Firebase Auth) ─────────────────────────────────
+  // DB 보안 규칙이 "로그인 + allowedUsers 등록 계정"만 허용하므로, 로그인 후에 앱을 시작한다.
+  // 한 번 로그인하면 그 기기·브라우저에서는 로그아웃 전까지 유지된다.
+  const auth = getAuth(app);
+  window._logout = () => {
+    if (confirm('로그아웃할까요?')) signOut(auth).then(() => location.reload());
+  };
+  onAuthStateChanged(auth, (user) => {
+    if (user) {
+      document.getElementById('authGate')?.remove();
+      if (!window._firebaseReady) {
+        window._firebaseReady = true;
+        window.dispatchEvent(new Event('firebaseReady'));
+      }
+      return;
+    }
+    if (document.getElementById('authGate')) return;
+    const gate = document.createElement('div');
+    gate.id = 'authGate';
+    gate.innerHTML = `
+      <form class="auth-card">
+        <div class="auth-title">📦 홍보물품 재고관리</div>
+        <div class="auth-sub">센터 계정으로 로그인하세요</div>
+        <input id="agEmail" type="email" placeholder="이메일" autocomplete="username" required>
+        <input id="agPw" type="password" placeholder="비밀번호" autocomplete="current-password" required>
+        <button type="submit">로그인</button>
+        <div id="agMsg" class="auth-msg"></div>
+      </form>`;
+    document.body.appendChild(gate);
+    const loading = document.getElementById('loadingOverlay');
+    if (loading) loading.style.display = 'none';
+    gate.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = gate.querySelector('button');
+      btn.disabled = true; btn.textContent = '로그인 중...';
+      try {
+        await signInWithEmailAndPassword(auth,
+          gate.querySelector('#agEmail').value.trim(), gate.querySelector('#agPw').value);
+        if (loading) loading.style.display = '';
+      } catch (err) {
+        console.error(err);
+        gate.querySelector('#agMsg').textContent = '로그인 실패: 이메일 또는 비밀번호를 확인하세요';
+        btn.disabled = false; btn.textContent = '로그인';
+      }
+    };
+  });
 </script>
 
 <style>
@@ -51,6 +99,14 @@
     --text:#1c1917;--text2:#57534e;--text3:#a8a29e;
   }
   *{margin:0;padding:0;box-sizing:border-box;}
+  #authGate{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:99999;padding:20px;}
+  #authGate .auth-card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:28px 24px;width:100%;max-width:320px;display:grid;gap:10px;}
+  #authGate .auth-title{font-size:18px;font-weight:700;}
+  #authGate .auth-sub{font-size:13px;color:var(--text2);margin-bottom:6px;}
+  #authGate input{padding:11px 12px;border:1px solid var(--border);border-radius:8px;font-size:15px;font-family:inherit;}
+  #authGate button{padding:11px;border:0;border-radius:8px;background:var(--accent);color:#fff;font-size:15px;font-weight:600;cursor:pointer;font-family:inherit;}
+  #authGate button:disabled{opacity:.6;}
+  #authGate .auth-msg{font-size:12px;color:var(--danger);min-height:16px;}
   body{background:var(--bg);color:var(--text);font-family:'Noto Sans KR',sans-serif;min-height:100vh;}
 
   /* 연결 상태 배너 */
@@ -277,7 +333,10 @@
     <div class="logo-icon">📋</div>
     홍보물품 재고관리
   </div>
-  <div class="header-date" id="headerDate"></div>
+  <div style="display:flex;align-items:center;gap:10px">
+    <div class="header-date" id="headerDate"></div>
+    <button onclick="window._logout && window._logout()" style="font-size:12px;padding:4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text2);cursor:pointer;font-family:inherit">로그아웃</button>
+  </div>
 </header>
 
 <div class="container">
@@ -538,7 +597,7 @@
 <script>
 // ── 전역 상태 ─────────────────────────────────────────────────
 const ADMIN_PW_KEY = 'gongju_inventory_admin_pw';
-const APP_VERSION = 20261021; // 배포할 때마다 올릴 것 (구버전 화면 자동 새로고침용)
+const APP_VERSION = 20261216; // 배포할 때마다 올릴 것 (구버전 화면 자동 새로고침용)
 let items = [];
 let historyData = [];
 let metaData = {};
@@ -1549,11 +1608,10 @@ function confirmAnchor() {
 }
 
 function exportFullBackup() {
-  const url = window._dbUrl;
-  if (!url) { alert('DB 주소를 찾을 수 없습니다.'); return; }
-  fetch(url.replace(/\/$/,'') + '/.json')
-    .then(r => r.json())
-    .then(data => {
+  // 보안 규칙 적용 후에는 주소로 직접 받을 수 없으므로 로그인된 SDK로 읽는다
+  window._get(window._ref(window._db))
+    .then(snap => {
+      const data = snap.val();
       const blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'});
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
